@@ -1,88 +1,90 @@
-# Talkspace - Backend
+# TalkSpace Backend
 
-This is the backend for Talkspace, a real-time voice chat application. It's built with Node.js, Express, and Socket.io, and it uses MongoDB for the database.
+The API and real-time signalling server for TalkSpace, a voice-room app. Users sign in with a phone or email OTP, create rooms, and talk over WebRTC. This server handles auth, rooms, and the Socket.IO signalling and room state.
 
-***
+Frontend: [Shivam250702/TalkSpace](https://github.com/Shivam250702/TalkSpace)
+
+## Stack
+
+Node.js 22, Express 4, MongoDB (Mongoose 8), Socket.IO 4, JWT in httpOnly cookies, zod validation, pino logging, Jest + Supertest tests.
 
 ## Features
 
-* **Authentication**: Users can sign up and log in using their phone number and an OTP (One-Time Password).
-* **Real-time Communication**: Enables real-time communication between clients using Socket.io for various actions like joining rooms, muting/unmuting, and handling peer connections.
-* **User Profiles**: Users can set their name and avatar after activating their account.
-* **Room Creation**: Authenticated users can create public and private chat rooms.
-* **Token-based Security**: Implements JWT (JSON Web Tokens) for secure authentication and session management.
-* **Docker Support**: Includes Dockerfiles for both development and production environments, making it easy to containerize and deploy the application.
+- **OTP sign-in by phone (Twilio) or email (SMTP).** The code is 6 digits, valid for 2 minutes, HMAC-signed so the server stays stateless, rate-limited, and never returned to the client.
+- **Sessions.** Access token (1 h) and refresh token (30 d) live in httpOnly cookies. Refresh tokens rotate on every use, and each device keeps its own session.
+- **Profile.** Set a name and avatar. Avatars are decoded, re-encoded and cropped to 150×150, max 2 MB.
+- **Room types:**
+  - `open`: listed publicly, stage-style. Listeners raise a hand to speak.
+  - `social`: listed publicly, and everyone who joins can speak.
+  - `private`: not listed. Join by invite link or code.
+- **Live rooms.**
+  - The server assigns roles (host, speaker, listener) and tracks mute state.
+  - Raise hand, and host controls: promote, demote, mute, remove (removed users can't rejoin), end room.
+  - Text chat (the last 50 messages are replayed to people who join late) and emoji reactions.
+  - Live participant counts.
+- **Housekeeping.** Rooms empty for 5 minutes end on their own. Search by topic.
+- **Security.**
+  - Sockets are authenticated from the cookie, and identity always comes from the token.
+  - Signalling is only relayed between sockets in the same room.
+  - Helmet, CORS allow-list, input validation on every endpoint, and a central error handler.
 
-***
+## Getting started
 
-## Use Cases
+```bash
+cp .env.example .env      # fill in DB_URL and three random secrets
+npm install
+npm run dev               # http://localhost:5500
+```
 
-* **Online Voice Chat Rooms**: Create and join public or private rooms for voice conversations on various topics.
-* **Team Communication**: Use private rooms for team meetings and discussions.
-* **Online Gaming**: Integrate with online games to provide in-game voice chat functionality.
-* **Social Networking**: A platform for users to meet new people and have spontaneous voice conversations.
+With Docker (API + MongoDB):
 
-***
+```bash
+cp .env.example .env      # secrets still needed; DB_URL is set by compose
+docker compose up
+```
 
-## Getting Started
+In development, leave Twilio/SMTP blank and set `OTP_DEV_LOG=true`: the OTP is printed in the server log instead of sent. This is ignored when `NODE_ENV=production`.
 
-### Prerequisites
+Generate secrets with `openssl rand -hex 32`.
 
-* Node.js (version 14 or higher)
-* npm
-* MongoDB
+## Scripts
 
-### Installation
+| Command | What it does |
+|---|---|
+| `npm run dev` | Start with nodemon |
+| `npm start` | Start for production |
+| `npm test` | Jest suite (spins up an in-memory MongoDB, no setup needed) |
+| `npm run lint` | ESLint |
 
-1.  **Clone the repository**:
-    ```bash
-    git clone [https://github.com/shivam250702/talkspace-backend.git](https://github.com/shivam250702/talkspace-backend.git)
-    cd talkspace-backend
-    ```
+## Environment
 
-2.  **Install dependencies**:
-    ```bash
-    npm install
-    ```
+See [.env.example](.env.example). Required: `DB_URL`, `JWT_ACCESS_TOKEN_SECRET`, `JWT_REFRESH_TOKEN_SECRET`, `HASH_SECRET`. Set `CLIENT_ORIGINS` to your frontend URL(s). If the frontend and API are on different sites, set `COOKIE_SAMESITE=none` and serve both over HTTPS. Set `TRUST_PROXY=1` behind a load balancer.
 
-### Configuration
+## HTTP API
 
-1.  **Environment Variables**: Create a `.env` file in the root directory and add the following environment variables. You can refer to the `.gitignore` file to see which files should not be committed.
-    ```
-    PORT=5500
-    DB_URL='your-mongodb-connection-string'
-    JWT_ACCESS_TOKEN_SECRET='your-access-token-secret'
-    JWT_REFRESH_TOKEN_SECRET='your-refresh-token-secret'
-    SMS_SID='your-twilio-sms-sid'
-    SMS_AUTH_TOKEN='your-twilio-auth-token'
-    SMS_FROM_NUMBER='your-twilio-phone-number'
-    BASE_URL='http://localhost:5500'
-    ```
+All room endpoints need a signed-in, activated user.
 
-### Running the Application
+| Method | Path | |
+|---|---|---|
+| GET | `/api/health` | Liveness + DB status |
+| POST | `/api/send-otp` | `{ phone }` or `{ email }` → `{ hash }` |
+| POST | `/api/verify-otp` | `{ phone \| email, otp, hash }` → sets cookies, `{ user }` |
+| GET | `/api/refresh` | Rotates tokens from the refresh cookie |
+| POST | `/api/logout` | Revokes this device's refresh token |
+| GET | `/api/me` | Current user |
+| POST | `/api/activate` | `{ name, avatar }` (avatar as a data URL) |
+| GET | `/api/rooms?q=` | Live open/social rooms, optional topic search |
+| POST | `/api/rooms` | `{ topic, roomType }` |
+| GET | `/api/rooms/:id?code=` | One room (`code` needed for private rooms) |
+| GET | `/api/rooms/invite/:code` | Resolve an invite code to a room |
+| DELETE | `/api/rooms/:id` | End a room (owner only) |
 
-* **Development mode**:
-    ```bash
-    npm run dev
-    ```
-    This will start the server with nodemon, which automatically restarts the server on file changes.
+## Socket events
 
-* **Production mode**:
-    ```bash
-    npm start
-    ```
+Names are in [actions.js](actions.js); keep the frontend copy identical. `join` takes `{ roomId, code? }` and acks with `{ ok, you, participants, chat }`. Host actions (`promote`, `demote`, `host-mute`, `kick`, `end-room`) take `{ userId }` and ack `{ ok, error? }`.
 
-***
+## Known limits
 
-## API Endpoints
-
-The following are the available API endpoints. All protected routes require a valid JWT token in the `accessToken` cookie.
-
-* `POST /api/send-otp`: Sends an OTP to the user's phone number.
-* `POST /api/verify-otp`: Verifies the OTP and logs in the user.
-* `POST /api/activate`: Activates the user's account (protected).
-* `GET /api/refresh`: Refreshes the user's access token (protected).
-* `POST /api/logout`: Logs out the user (protected).
-* `POST /api/rooms`: Creates a new chat room (protected).
-* `GET /api/rooms`: Gets a list of all open chat rooms (protected).
-* `GET /api/rooms/:roomId`: Gets the details of a specific chat room (protected).
+- **Single instance.** Room presence lives in memory. Running several API instances needs a Redis-backed presence store and the Socket.IO Redis adapter.
+- **Mesh audio.** Each client connects to every other, which suits rooms of up to about 8 active participants. Larger rooms need an SFU (mediasoup or LiveKit). Add a TURN server for users behind strict NATs.
+- **Local avatar storage.** Avatars are kept on disk under `storage/`. Mount it as a volume, or move it to S3/Cloudinary for production.

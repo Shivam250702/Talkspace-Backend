@@ -1,6 +1,7 @@
-# Ignore environment files
 .env
-
-# Ignore node_modules directory
+.env.*
+!.env.example
 node_modules/
-.env.dev
+storage/*
+!storage/.gitkeep
+coverage/

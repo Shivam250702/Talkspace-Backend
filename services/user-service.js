@@ -1,13 +1,16 @@
 const UserModel = require('../models/user-models');
+
 class UserService {
-    async findUser(filter) {
-        const user = await UserModel.findOne(filter);
-        return user;
+    findUser(filter) {
+        return UserModel.findOne(filter);
     }
 
-    async createUser(data) {
-        const user = await UserModel.create(data);
-        return user;
+    findById(id) {
+        return UserModel.findById(id);
+    }
+
+    createUser(data) {
+        return UserModel.create(data);
     }
 }
 

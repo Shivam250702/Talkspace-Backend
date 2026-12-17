@@ -1,73 +1,50 @@
-const Jimp = require('jimp');
+const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
+const Jimp = require('jimp');
+const config = require('../config');
 const userService = require('../services/user-service');
 const UserDto = require('../dtos/user-dto');
+const HttpError = require('../utils/http-error');
+
+const STORAGE_DIR = path.resolve(__dirname, '../storage');
+fs.mkdirSync(STORAGE_DIR, { recursive: true });
 
 class ActivateController {
     async activate(req, res) {
-        // console.log("phase1");
-
         const { name, avatar } = req.body;
-        // console.log("Received name:", name);
-        // console.log("Received avatar:", avatar);
 
-        if (!name || !avatar) {
-            return res.status(400).json({ message: 'All fields are required!' });
+        const base64 = avatar.slice(avatar.indexOf(',') + 1);
+        const buffer = Buffer.from(base64, 'base64');
+        if (buffer.length === 0) {
+            throw new HttpError(400, 'Avatar image is empty');
+        }
+        if (buffer.length > config.avatarMaxBytes) {
+            throw new HttpError(413, 'Avatar must be 2 MB or smaller');
         }
 
-        // Ensure the avatar string is correctly formatted
-        const base64Prefix = /^data:image\/(png|jpeg|jpg);base64,/;
-        if (!base64Prefix.test(avatar)) {
-            console.error("Invalid image format");
-            return res.status(400).json({ message: 'Invalid image format!' });
-        }
-
-        // console.log("phase2");
-
-        const buffer = Buffer.from(
-            avatar.replace(base64Prefix, ''),
-            'base64'
-        );
-
-        console.log("Buffer created:", buffer);
-
-        const imagePath = `${Date.now()}-${Math.round(Math.random() * 1e9)}.png`;
-
-        // console.log("phase3");
-
+        // Decoding with Jimp proves the bytes are really an image, whatever the
+        // data-URL prefix claimed, and re-encoding strips any embedded payload.
+        let image;
         try {
-            // console.log("phase4");
-            const jimResp = await Jimp.read(buffer);
-            // console.log("phase5");
-            await jimResp
-                .resize(150, Jimp.AUTO)
-                .writeAsync(path.resolve(__dirname, `../storage/${imagePath}`));
-            // console.log("phase6");
-        } catch (err) {
-            // console.log("phase7");
-            console.error('Error processing image:', err);
-            return res.status(500).json({ message: 'Could not process the image' });
+            image = await Jimp.read(buffer);
+        } catch {
+            throw new HttpError(400, 'Could not read that image');
         }
 
-        // console.log("phase8");
+        const fileName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}.png`;
+        await image.cover(150, 150).writeAsync(path.join(STORAGE_DIR, fileName));
 
-        const userId = req.user._id;
-
-        try {
-            const user = await userService.findUser({ _id: userId });
-            if (!user) {
-                return res.status(404).json({ message: 'User not found!' });
-            }
-            user.activated = true;
-            user.name = name;
-            user.avatar = `/storage/${imagePath}`;
-            await user.save();
-            return res.json({ user: new UserDto(user), auth: true });
-        } catch (err) {
-            // console.log("phase9");
-            console.error('Error updating user:', err);
-            return res.status(500).json({ message: 'Something went wrong!' });
+        const user = await userService.findById(req.user._id);
+        if (!user) {
+            throw new HttpError(404, 'User not found');
         }
+        user.activated = true;
+        user.name = name;
+        user.avatar = `/storage/${fileName}`;
+        await user.save();
+
+        res.json({ user: new UserDto(user), auth: true });
     }
 }
 

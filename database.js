@@ -1,25 +1,11 @@
-require('dotenv').config(); // Load environment variables
 const mongoose = require('mongoose');
+const config = require('./config');
+const logger = require('./utils/logger');
 
-function DbConnect() {
-    const DB_URL = 'mongodb+srv://shivamdotsingh:1QmSuP13qzu9GSO9@cluster0.0xjhv.mongodb.net/?retryWrites=true&w=majority&appName=Cluster0';
-
-    if (!DB_URL) {
-        console.error('Error: DB_URL is not defined.');
-        return;
-    }
-
-    // Database connection
-    mongoose.connect(DB_URL, {
-        useNewUrlParser: true,
-        useUnifiedTopology: true,
-    });
-
-    const db = mongoose.connection;
-    db.on('error', console.error.bind(console, 'connection error:'));
-    db.once('open', () => {
-        console.log('DB connected...');
-    });
+async function connectDb(url = config.dbUrl) {
+    mongoose.connection.on('error', (err) => logger.error({ err }, 'MongoDB connection error'));
+    await mongoose.connect(url);
+    logger.info('DB connected');
 }
 
-module.exports = DbConnect;
+module.exports = connectDb;
