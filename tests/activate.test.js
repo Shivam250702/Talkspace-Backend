@@ -36,7 +36,15 @@ test('activate rejects other file types and missing fields', async () => {
     const { cookie } = await makeUser({ activated: false });
     const gif = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
     expect((await request(ctx.app).post('/api/activate').set('Cookie', cookie).send({ name: 'A', avatar: gif })).status).toBe(400);
-    expect((await request(ctx.app).post('/api/activate').set('Cookie', cookie).send({ name: 'A' })).status).toBe(400);
+    expect((await request(ctx.app).post('/api/activate').set('Cookie', cookie).send({ avatar: gif })).status).toBe(400);
+});
+
+test('activate works without a photo, leaving the default avatar', async () => {
+    const { cookie } = await makeUser({ activated: false });
+    const res = await request(ctx.app).post('/api/activate').set('Cookie', cookie).send({ name: 'Ravi' });
+    expect(res.status).toBe(200);
+    expect(res.body.user.activated).toBe(true);
+    expect(res.body.user.avatar).toBeNull();
 });
 
 test('activate needs a signed-in user', async () => {

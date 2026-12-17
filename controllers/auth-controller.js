@@ -27,8 +27,14 @@ class AuthController {
         const channel = await otpService.send({ phone, email }, otp);
 
         // Only the signed hash goes back. The code itself never leaves the server
-        // except through SMS/email (or the dev log when OTP_DEV_LOG=true).
-        res.json({ hash: `${hash}.${expires}`, phone, email, channel });
+        // except through SMS/email. In local development with OTP_DEV_LOG=true (never
+        // in production, see config.otpDevLog) it is also returned so the sign-in
+        // screen can show it.
+        const body = { hash: `${hash}.${expires}`, phone, email, channel };
+        if (config.otpDevLog && channel === 'log') {
+            body.devOtp = String(otp);
+        }
+        res.json(body);
     }
 
     async verifyOtp(req, res) {
@@ -54,27 +60,33 @@ class AuthController {
     }
 
     async refresh(req, res) {
+        // ?soft=1 is the app's check on page load: "not signed in" is a normal
+        // answer there, so it comes back as 200 instead of a 401 error.
+        const soft = req.query.soft === '1';
+        const signedOut = (message) => {
+            if (soft) {
+                clearAuthCookies(res);
+                res.json({ user: null, auth: false });
+                return null;
+            }
+            throw new HttpError(401, message);
+        };
+
         const { refreshToken: oldToken } = req.cookies;
-        if (!oldToken) {
-            throw new HttpError(401, 'Not signed in');
-        }
+        if (!oldToken) return signedOut('Not signed in');
 
         let userData;
         try {
             userData = tokenService.verifyRefreshToken(oldToken);
         } catch {
-            throw new HttpError(401, 'Invalid token');
+            return signedOut('Invalid token');
         }
 
         const stored = await tokenService.findRefreshToken(userData._id, oldToken);
-        if (!stored) {
-            throw new HttpError(401, 'Invalid token');
-        }
+        if (!stored) return signedOut('Invalid token');
 
         const user = await userService.findById(userData._id);
-        if (!user) {
-            throw new HttpError(401, 'User not found');
-        }
+        if (!user) return signedOut('User not found');
 
         const tokens = tokenService.generateTokens(user._id);
         await tokenService.rotateRefreshToken(oldToken, tokens.refreshToken);

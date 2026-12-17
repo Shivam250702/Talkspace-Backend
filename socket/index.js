@@ -10,10 +10,19 @@ const hub = require('./hub');
 const tokenService = require('../services/token-service');
 const userService = require('../services/user-service');
 const roomService = require('../services/room-service');
+const socialService = require('../services/social-service');
+const notifyService = require('../services/notify-service');
+const schemas = require('../validators');
 const UserDto = require('../dtos/user-dto');
 const logger = require('../utils/logger');
 
 const noop = () => {};
+const idOf = (v) => String(v?._id || v);
+
+// Roles that sit on stage and can talk.
+const STAGE_ROLES = ['host', 'cohost', 'speaker'];
+// Roles that can moderate other people.
+const MOD_ROLES = ['host', 'cohost'];
 
 // Allows `limit` events per `windowMs` per socket for one event kind.
 function throttle(socket, key, limit, windowMs) {
@@ -32,6 +41,7 @@ function initSocket(httpServer) {
         maxHttpBufferSize: 1e5,
     });
     hub.setIo(io);
+    notifyService.setIo(io);
 
     // Every connection must carry a valid access-token cookie. The user identity
     // comes from the token, never from what the client sends.
@@ -51,6 +61,8 @@ function initSocket(httpServer) {
 
     io.on('connection', (socket) => {
         const me = socket.data.user;
+        // A personal channel for notices ("someone you follow is live") to every tab.
+        socket.join(`user:${me.id}`);
 
         const myParticipant = () => (socket.data.roomId ? presence.get(socket.data.roomId, me.id) : null);
         const broadcastUpdate = (roomId, p) =>
@@ -77,11 +89,16 @@ function initSocket(httpServer) {
 
                 const room = await roomService.getRoom(roomId, { withInviteCode: true });
                 if (!room) return ack({ ok: false, error: 'Room not found' });
+                if (room.status === 'scheduled') return ack({ ok: false, error: 'This room has not started yet' });
                 if (room.status !== 'live') return ack({ ok: false, error: 'This room has ended' });
                 if (room.blocked.some((id) => String(id) === me.id)) {
                     return ack({ ok: false, error: 'You were removed from this room' });
                 }
-                const isOwner = String(room.ownerId) === me.id;
+                const ownerId = idOf(room.ownerId);
+                const isOwner = ownerId === me.id;
+                if (!isOwner && (await socialService.hasBlocked(ownerId, me.id))) {
+                    return ack({ ok: false, error: 'You cannot join this room' });
+                }
                 if (room.roomType === 'private' && !isOwner && code !== room.inviteCode) {
                     return ack({ ok: false, error: 'This is a private room. You need an invite link.' });
                 }
@@ -100,14 +117,22 @@ function initSocket(httpServer) {
                     }
                 }
 
-                const isSpeaker = room.speakers.some((s) => String(s._id || s) === me.id);
-                const role = isOwner ? 'host' : room.roomType === 'social' || isSpeaker ? 'speaker' : 'listener';
+                const isSpeaker = room.speakers.some((s) => idOf(s) === me.id);
+                const isCohost = (room.cohosts || []).some((c) => idOf(c) === me.id);
+                const role = isOwner
+                    ? 'host'
+                    : isCohost
+                      ? 'cohost'
+                      : room.roomType === 'social' || isSpeaker
+                        ? 'speaker'
+                        : 'listener';
                 const participant = presence.add(roomId, {
                     user: me,
                     socketId: socket.id,
                     role,
                     muted: true,
                     handRaised: false,
+                    handRaisedAt: null,
                 });
 
                 // WebRTC mesh: every existing member and the newcomer get a peer
@@ -152,7 +177,7 @@ function initSocket(httpServer) {
         const setMuted = (muted) => {
             const p = myParticipant();
             if (!p) return;
-            if (!muted && p.role === 'listener') return;
+            if (!muted && !STAGE_ROLES.includes(p.role)) return;
             p.muted = muted;
             broadcastUpdate(socket.data.roomId, p);
         };
@@ -164,59 +189,74 @@ function initSocket(httpServer) {
             if (!p || p.role !== 'listener' || p.handRaised) return;
             if (!throttle(socket, 'hand', 5, 30000)) return;
             p.handRaised = true;
+            p.handRaisedAt = Date.now();
             broadcastUpdate(socket.data.roomId, p);
         });
         socket.on(ACTIONS.LOWER_HAND, () => {
             const p = myParticipant();
             if (!p || !p.handRaised) return;
             p.handRaised = false;
+            p.handRaisedAt = null;
             broadcastUpdate(socket.data.roomId, p);
         });
 
-        // Host-only actions on another participant.
-        const hostAction = (event, handler) => {
+        /**
+         * Moderation actions. The host can do everything; a co-host can act on
+         * speakers and listeners but not on the host or other co-hosts, and cannot
+         * do host-only actions (co-host changes, ending the room).
+         */
+        const modAction = (event, handler, { hostOnly = false } = {}) => {
             socket.on(event, async (payload = {}, ack = noop) => {
                 if (typeof ack !== 'function') ack = noop;
-                const host = myParticipant();
-                if (!host || host.role !== 'host') return ack({ ok: false, error: 'Only the host can do that' });
+                const actor = myParticipant();
+                if (!actor || !MOD_ROLES.includes(actor.role) || (hostOnly && actor.role !== 'host')) {
+                    return ack({ ok: false, error: hostOnly ? 'Only the host can do that' : 'Only the host or a co-host can do that' });
+                }
                 const roomId = socket.data.roomId;
                 const target = payload.userId ? presence.get(roomId, String(payload.userId)) : null;
+                if (target && target.user.id === me.id) return ack({ ok: false, error: 'You cannot do that to yourself' });
+                if (target && actor.role === 'cohost' && MOD_ROLES.includes(target.role)) {
+                    return ack({ ok: false, error: 'Co-hosts cannot do that to the host or another co-host' });
+                }
                 try {
-                    await handler({ roomId, target });
+                    await handler({ roomId, target, payload });
                     return ack({ ok: true });
                 } catch (err) {
                     return ack({ ok: false, error: err.message || 'Failed' });
                 }
             });
         };
+        const hostAction = (event, handler) => modAction(event, handler, { hostOnly: true });
 
-        hostAction(ACTIONS.PROMOTE, async ({ roomId, target }) => {
+        modAction(ACTIONS.PROMOTE, async ({ roomId, target }) => {
             if (!target) throw new Error('That person is not in the room');
             if (target.role !== 'listener') return;
             target.role = 'speaker';
             target.handRaised = false;
+            target.handRaisedAt = null;
             target.muted = true;
             await roomService.addSpeaker(roomId, target.user.id);
             broadcastUpdate(roomId, target);
         });
 
-        hostAction(ACTIONS.DEMOTE, async ({ roomId, target }) => {
+        modAction(ACTIONS.DEMOTE, async ({ roomId, target }) => {
             if (!target) throw new Error('That person is not in the room');
-            if (target.role !== 'speaker') return;
+            if (target.role !== 'speaker' && target.role !== 'cohost') return;
             target.role = 'listener';
             target.muted = true;
             await roomService.removeSpeaker(roomId, target.user.id);
             broadcastUpdate(roomId, target);
         });
 
-        hostAction(ACTIONS.HOST_MUTE, async ({ roomId, target }) => {
+        modAction(ACTIONS.HOST_MUTE, async ({ roomId, target }) => {
             if (!target) throw new Error('That person is not in the room');
+            if (target.role === 'host') throw new Error('You cannot mute the host');
             if (target.muted) return;
             target.muted = true;
             broadcastUpdate(roomId, target);
         });
 
-        hostAction(ACTIONS.KICK, async ({ roomId, target }) => {
+        modAction(ACTIONS.KICK, async ({ roomId, target }) => {
             if (!target) throw new Error('That person is not in the room');
             if (target.role === 'host') throw new Error('You cannot remove the host');
             await roomService.block(roomId, target.user.id);
@@ -231,6 +271,44 @@ function initSocket(httpServer) {
 
         hostAction(ACTIONS.END_ROOM, async ({ roomId }) => {
             await hub.endRoom(roomId);
+        });
+
+        hostAction(ACTIONS.MAKE_COHOST, async ({ roomId, target }) => {
+            if (!target) throw new Error('That person is not in the room');
+            if (target.role === 'cohost') return;
+            if (target.role === 'listener') target.muted = true;
+            target.role = 'cohost';
+            target.handRaised = false;
+            target.handRaisedAt = null;
+            await roomService.addCohost(roomId, target.user.id);
+            broadcastUpdate(roomId, target);
+        });
+
+        hostAction(ACTIONS.REMOVE_COHOST, async ({ roomId, target }) => {
+            if (!target) throw new Error('That person is not in the room');
+            if (target.role !== 'cohost') return;
+            target.role = 'speaker';
+            await roomService.removeCohost(roomId, target.user.id);
+            broadcastUpdate(roomId, target);
+        });
+
+        const broadcastLinks = (roomId, room) =>
+            io.to(roomId).emit(ACTIONS.ROOM_UPDATED, {
+                links: room.links.map((l) => ({ id: String(l._id), title: l.title, url: l.url })),
+            });
+
+        modAction(ACTIONS.PIN_LINK, async ({ roomId, payload }) => {
+            const parsed = schemas.link.safeParse({ title: payload.title, url: payload.url });
+            if (!parsed.success) throw new Error(parsed.error.issues[0]?.message || 'Invalid link');
+            const room = await roomService.addLink(roomId, parsed.data);
+            if (!room) throw new Error('You can pin up to 3 links. Unpin one first.');
+            broadcastLinks(roomId, room);
+        });
+
+        modAction(ACTIONS.UNPIN_LINK, async ({ roomId, payload }) => {
+            if (!mongoose.isValidObjectId(payload.linkId)) throw new Error('Link not found');
+            const room = await roomService.removeLink(roomId, payload.linkId);
+            if (room) broadcastLinks(roomId, room);
         });
 
         socket.on(ACTIONS.CHAT_SEND, (payload = {}, ack = noop) => {

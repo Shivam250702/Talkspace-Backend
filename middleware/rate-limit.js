@@ -18,4 +18,5 @@ module.exports = {
     sendOtpLimiter: limiter(5, 'Too many code requests. Try again in 15 minutes.'),
     verifyOtpLimiter: limiter(10, 'Too many attempts. Try again in 15 minutes.'),
     apiLimiter: limiter(600, 'Too many requests. Slow down a little.'),
+    reportLimiter: limiter(20, 'Too many reports. Try again later.'),
 };

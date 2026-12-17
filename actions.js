@@ -16,6 +16,10 @@ const ACTIONS = {
     END_ROOM: 'end-room',
     CHAT_SEND: 'chat-send',
     REACTION_SEND: 'reaction-send',
+    MAKE_COHOST: 'make-cohost',
+    REMOVE_COHOST: 'remove-cohost',
+    PIN_LINK: 'pin-link',
+    UNPIN_LINK: 'unpin-link',
 
     // server -> client
     ADD_PEER: 'add-peer',
@@ -29,6 +33,8 @@ const ACTIONS = {
     SESSION_REPLACED: 'session-replaced',
     CHAT_MESSAGE: 'chat-message',
     REACTION: 'reaction',
+    ROOM_UPDATED: 'room-updated',
+    NOTIFICATION: 'notification',
 };
 
 const REACTIONS = ['👏', '😂', '❤️', '🔥', '👍', '🎉'];
