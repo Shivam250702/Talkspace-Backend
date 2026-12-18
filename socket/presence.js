@@ -21,6 +21,8 @@ function publicView(p) {
         role: p.role,
         muted: p.muted,
         handRaised: p.handRaised,
+        // When the hand went up, so the host sees hands in the order they were raised.
+        handRaisedAt: p.handRaisedAt || null,
     };
 }
 

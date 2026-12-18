@@ -48,6 +48,14 @@ const config = {
         pass: process.env.SMTP_PASS,
         from: process.env.MAIL_FROM || 'TalkSpace <no-reply@example.com>',
     },
+    // Web Push. Without both keys, push is off and only in-app notices are sent.
+    // Generate a pair with: npx web-push generate-vapid-keys
+    vapid: {
+        publicKey: process.env.VAPID_PUBLIC_KEY || '',
+        privateKey: process.env.VAPID_PRIVATE_KEY || '',
+        subject: process.env.VAPID_SUBJECT || 'mailto:admin@example.com',
+    },
+    clientUrl: (process.env.CLIENT_ORIGINS || 'http://localhost:3000').split(',')[0].trim(),
     avatarMaxBytes: 2 * 1024 * 1024,
     emptyRoomGraceMs: Number(process.env.EMPTY_ROOM_GRACE_MS) || 1000 * 60 * 5,
 };

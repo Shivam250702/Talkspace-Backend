@@ -16,6 +16,7 @@ const userSchema = new Schema(
                 return `${config.baseUrl}${avatar}`;
             },
         },
+        bio: { type: String, trim: true, maxlength: 160, default: '' },
         activated: { type: Boolean, default: false },
     },
     {

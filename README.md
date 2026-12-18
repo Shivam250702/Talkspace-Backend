@@ -12,14 +12,20 @@ Node.js 22, Express 4, MongoDB (Mongoose 8), Socket.IO 4, JWT in httpOnly cookie
 
 - **OTP sign-in by phone (Twilio) or email (SMTP).** The code is 6 digits, valid for 2 minutes, HMAC-signed so the server stays stateless, rate-limited, and never returned to the client.
 - **Sessions.** Access token (1 h) and refresh token (30 d) live in httpOnly cookies. Refresh tokens rotate on every use, and each device keeps its own session.
-- **Profile.** Set a name and avatar. Avatars are decoded, re-encoded and cropped to 150×150, max 2 MB.
+- **Local development.** With `OTP_DEV_LOG=true` (never in production) the code is logged and also returned as `devOtp`, so the sign-in screen can show it.
+- **Profiles.** Name, a 160-character bio and an optional photo (without one, the app shows a default avatar). Photos are decoded, re-encoded and cropped to 150×150, max 2 MB. A profile shows follower counts and the live rooms the person is in, never their phone or email.
+- **Following.** Follow people; rooms with people you follow are listed first.
+- **Blocking and reports.** A block hides each person's rooms from the other, stops the blocked person joining the blocker's rooms, and removes follows both ways. Reports (harassment, hate, spam, impersonation, other) are stored for review in the `reports` collection.
+- **Scheduled rooms.** Pick a start time up to 30 days ahead. People tap "Notify me"; the host starts the room with one call, and everyone who asked is told. A scheduled room that never starts leaves the upcoming list 2 hours after its time.
+- **Notifications.** "Someone you follow is live" and "the room you asked about started" go to every open tab over the socket, and by Web Push to browsers that opted in (needs `VAPID_*` keys; without them only in-app notices are sent).
 - **Room types:**
   - `open`: listed publicly, stage-style. Listeners raise a hand to speak.
   - `social`: listed publicly, and everyone who joins can speak.
   - `private`: not listed. Join by invite link or code.
 - **Live rooms.**
-  - The server assigns roles (host, speaker, listener) and tracks mute state.
-  - Raise hand, and host controls: promote, demote, mute, remove (removed users can't rejoin), end room.
+  - The server assigns roles (host, co-host, speaker, listener) and tracks mute state.
+  - Raise hand (hands carry the time they went up, so they queue in order), and moderation: promote, demote, mute, remove (removed users can't rejoin). Co-hosts can moderate speakers and listeners; only the host can make co-hosts and end the room.
+  - A description, and up to 3 pinned links (http/https only) that the host or co-hosts manage.
   - Text chat (the last 50 messages are replayed to people who join late) and emoji reactions.
   - Live participant counts.
 - **Housekeeping.** Rooms empty for 5 minutes end on their own. Search by topic.
@@ -69,19 +75,31 @@ All room endpoints need a signed-in, activated user.
 | GET | `/api/health` | Liveness + DB status |
 | POST | `/api/send-otp` | `{ phone }` or `{ email }` → `{ hash }` |
 | POST | `/api/verify-otp` | `{ phone \| email, otp, hash }` → sets cookies, `{ user }` |
-| GET | `/api/refresh` | Rotates tokens from the refresh cookie |
+| GET | `/api/refresh?soft=1` | Rotates tokens from the refresh cookie. With `soft=1`, "not signed in" is a 200 `{ auth: false }` instead of a 401 |
 | POST | `/api/logout` | Revokes this device's refresh token |
 | GET | `/api/me` | Current user |
-| POST | `/api/activate` | `{ name, avatar }` (avatar as a data URL) |
+| POST | `/api/activate` | `{ name, avatar? }` (avatar as a data URL) |
 | GET | `/api/rooms?q=` | Live open/social rooms, optional topic search |
-| POST | `/api/rooms` | `{ topic, roomType }` |
+| POST | `/api/rooms` | `{ topic, roomType, description?, scheduledFor? }` (ISO time; empty starts now) |
 | GET | `/api/rooms/:id?code=` | One room (`code` needed for private rooms) |
 | GET | `/api/rooms/invite/:code` | Resolve an invite code to a room |
 | DELETE | `/api/rooms/:id` | End a room (owner only) |
+| GET | `/api/rooms/upcoming` | Scheduled rooms, soonest first |
+| POST | `/api/rooms/:id/start` | Start a scheduled room (owner only) |
+| POST / DELETE | `/api/rooms/:id/subscribe?code=` | Ask, or stop asking, to be notified when it starts |
+| PATCH | `/api/me` | `{ name?, bio?, avatar? }` |
+| GET | `/api/users/:id` | Profile with counts, follow state and live rooms |
+| GET | `/api/users/:id/followers`, `/following` | Lists |
+| POST / DELETE | `/api/users/:id/follow` | Follow or unfollow |
+| POST / DELETE | `/api/users/:id/block` | Block or unblock |
+| GET | `/api/blocks` | People you blocked |
+| POST | `/api/reports` | `{ userId, roomId?, reason, details? }` |
+| GET | `/api/push/key` | `{ enabled, publicKey }` |
+| POST / DELETE | `/api/push/subscribe` | Save or remove this browser's push subscription |
 
 ## Socket events
 
-Names are in [actions.js](actions.js); keep the frontend copy identical. `join` takes `{ roomId, code? }` and acks with `{ ok, you, participants, chat }`. Host actions (`promote`, `demote`, `host-mute`, `kick`, `end-room`) take `{ userId }` and ack `{ ok, error? }`.
+Names are in [actions.js](actions.js); keep the frontend copy identical. `join` takes `{ roomId, code? }` and acks with `{ ok, you, participants, chat }`. Moderation actions (`promote`, `demote`, `host-mute`, `kick`) and host-only ones (`make-cohost`, `remove-cohost`, `end-room`) take `{ userId }` and ack `{ ok, error? }`. `pin-link` takes `{ title, url }` and `unpin-link` `{ linkId }`; both broadcast `room-updated { links }`. Every socket also joins a personal `user:<id>` channel that receives `notification { kind, title, body, url, roomId }`.
 
 ## Known limits
 
