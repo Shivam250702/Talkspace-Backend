@@ -101,6 +101,32 @@ All room endpoints need a signed-in, activated user.
 
 Names are in [actions.js](actions.js); keep the frontend copy identical. `join` takes `{ roomId, code? }` and acks with `{ ok, you, participants, chat }`. Moderation actions (`promote`, `demote`, `host-mute`, `kick`) and host-only ones (`make-cohost`, `remove-cohost`, `end-room`) take `{ userId }` and ack `{ ok, error? }`. `pin-link` takes `{ title, url }` and `unpin-link` `{ linkId }`; both broadcast `room-updated { links }`. Every socket also joins a personal `user:<id>` channel that receives `notification { kind, title, body, url, roomId }`.
 
+## Deploying to Render
+
+[render.yaml](render.yaml) is a Render Blueprint. It deploys the `main` branch, so merge first.
+
+1. **Database.**
+   - Create a MongoDB Atlas cluster and a database user with a fresh password.
+   - Under Network Access, allow Render. The free plan has no fixed IP, so use `0.0.0.0/0` and rely on the password.
+2. **Create the service.** In Render, choose New > Blueprint and pick this repo. Render generates the JWT and hash secrets and asks for the rest:
+   - `DB_URL`: the Atlas connection string.
+   - `CLIENT_ORIGINS`: the Netlify URL, e.g. `https://talkspace.netlify.app`, with no trailing slash.
+   - Sign-in codes, at least one of these:
+     - Twilio (`SMS_*`) for phone.
+     - SMTP (`SMTP_*`, `MAIL_FROM`) for email. If outgoing SMTP is blocked on your plan, use a provider with an HTTP API.
+   - Optional: `VAPID_*` for browser notifications (`npx web-push generate-vapid-keys`).
+3. **Check it.** `https://<service>.onrender.com/api/health` should answer `{"status":"ok","db":true}`. Render uses the same path as its health check.
+
+Notes:
+- **Cookies.**
+  - `COOKIE_SAMESITE=none` is needed while the site is on `netlify.app` and the API is on `onrender.com`, because those are different sites. Safari may still block these cookies.
+  - With a custom domain for both, such as `app.example.com` and `api.example.com`, set `COOKIE_SAMESITE=lax` and sign-in works in every browser.
+- **Development settings.** `OTP_DEV_LOG` is ignored when `NODE_ENV=production`. Never set `RATE_LIMIT_DISABLED` in production.
+- **Free plan.**
+  - The service sleeps after 15 idle minutes, so the first request afterwards takes up to a minute.
+  - Avatars in `storage/` are lost on every deploy or restart. Add a disk (paid plans; see the comment in `render.yaml`) or move avatars to object storage.
+- **Avatar links** use `RENDER_EXTERNAL_URL`, which Render sets itself. Set `BASE_URL` only when you put the API on a custom domain.
+
 ## Known limits
 
 - **Single instance.** Room presence lives in memory. Running several API instances needs a Redis-backed presence store and the Socket.IO Redis adapter.

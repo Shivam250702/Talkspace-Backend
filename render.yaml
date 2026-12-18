@@ -1,0 +1,71 @@
+# Render Blueprint for the TalkSpace API.
+# In Render: New > Blueprint, pick this repo. Render asks for every value marked
+# `sync: false` when the Blueprint is first created. See "Deploying" in README.md.
+services:
+  - type: web
+    name: talkspace-api
+    runtime: node
+    plan: free # The free plan sleeps after 15 idle minutes and has no persistent disk.
+    region: singapore
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: NODE_ENV
+        value: production
+
+      # Secrets: Render generates random values once.
+      - key: JWT_ACCESS_TOKEN_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_TOKEN_SECRET
+        generateValue: true
+      - key: HASH_SECRET
+        generateValue: true
+
+      # MongoDB Atlas connection string. Allow Render's outbound IPs (or 0.0.0.0/0) in Atlas.
+      - key: DB_URL
+        sync: false
+      # The Netlify site URL, e.g. https://talkspace.netlify.app (comma-separate several).
+      - key: CLIENT_ORIGINS
+        sync: false
+      # The site (netlify.app) and the API (onrender.com) are different sites, so the
+      # cookies must be SameSite=None. With a custom domain (app.x.com + api.x.com) use lax.
+      - key: COOKIE_SAMESITE
+        value: none
+
+      # Sign-in codes: fill in Twilio for phone, SMTP for email (or both).
+      - key: SMS_SID
+        sync: false
+      - key: SMS_AUTH_TOKEN
+        sync: false
+      - key: SMS_FROM_NUMBER
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+
+      # Optional browser notifications: npx web-push generate-vapid-keys
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
+
+    # Avatars are written to ./storage. On the free plan they are lost on every deploy
+    # or restart. On a paid plan, uncomment this to keep them:
+    # disk:
+    #   name: avatars
+    #   mountPath: /opt/render/project/src/storage
+    #   sizeGB: 1

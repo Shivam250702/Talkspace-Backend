@@ -21,7 +21,11 @@ const config = {
     accessSecret: required('JWT_ACCESS_TOKEN_SECRET'),
     refreshSecret: required('JWT_REFRESH_TOKEN_SECRET'),
     hashSecret: required('HASH_SECRET'),
-    baseUrl: process.env.BASE_URL || `http://localhost:${Number(process.env.PORT) || 5500}`,
+    // Public URL of this API, used to build avatar links. Render sets RENDER_EXTERNAL_URL itself.
+    baseUrl:
+        process.env.BASE_URL ||
+        process.env.RENDER_EXTERNAL_URL ||
+        `http://localhost:${Number(process.env.PORT) || 5500}`,
     clientOrigins: (process.env.CLIENT_ORIGINS || 'http://localhost:3000')
         .split(',')
         .map((s) => s.trim())
