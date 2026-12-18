@@ -1,57 +1,52 @@
 const jwt = require('jsonwebtoken');
-const accessTokenSecret = process.env.JWT_ACCESS_TOKEN_SECRET;
-const refreshTokenSecret = process.env.JWT_REFRESH_TOKEN_SECRET;
-const refreshModel = require('../models/refresh-model');
+const config = require('../config');
+const RefreshModel = require('../models/refresh-model');
 
 class TokenService {
-    generateTokens(payload) {
-        const accessToken = jwt.sign(payload, accessTokenSecret, {
-            expiresIn: '1h',
+    generateTokens(userId) {
+        const payload = { _id: String(userId) };
+        const accessToken = jwt.sign(payload, config.accessSecret, {
+            expiresIn: Math.floor(config.accessTokenTtlMs / 1000),
         });
-        const refreshToken = jwt.sign(payload, refreshTokenSecret, {
-            expiresIn: '1y',
-        });
+        const refreshToken = jwt.sign(
+            { ...payload, jti: require('crypto').randomUUID() },
+            config.refreshSecret,
+            { expiresIn: Math.floor(config.refreshTokenTtlMs / 1000) }
+        );
         return { accessToken, refreshToken };
     }
 
-    async storeRefreshToken(token, userId) {
-        try {
-            await refreshModel.create({
-                token,
-                userId,
-            });
-        } catch (err) {
-            console.log(err.message);
-        }
-    }
-
-    async verifyAccessToken(token) {
-        return jwt.verify(token, accessTokenSecret);
-    }
-
-
-    async verifyRefreshToken(refreshToken) {
-        return jwt.verify(refreshToken, refreshTokenSecret);
-    }
-
-    async findRefreshToken(userId, refreshToken) {
-        return await refreshModel.findOne({
-            userId: userId,
-            token: refreshToken,
+    storeRefreshToken(token, userId) {
+        return RefreshModel.create({
+            token,
+            userId,
+            expiresAt: new Date(Date.now() + config.refreshTokenTtlMs),
         });
     }
 
-    async updateRefreshToken(userId, refreshToken) {
-        return await refreshModel.updateOne(
-            { userId: userId },
-            { token: refreshToken }
+    verifyAccessToken(token) {
+        return jwt.verify(token, config.accessSecret);
+    }
+
+    verifyRefreshToken(token) {
+        return jwt.verify(token, config.refreshSecret);
+    }
+
+    findRefreshToken(userId, token) {
+        return RefreshModel.findOne({ userId, token });
+    }
+
+    // Swaps one session's token for its successor; other devices keep theirs.
+    rotateRefreshToken(oldToken, newToken) {
+        return RefreshModel.updateOne(
+            { token: oldToken },
+            { token: newToken, expiresAt: new Date(Date.now() + config.refreshTokenTtlMs) }
         );
     }
 
-    async removeToken(refreshToken) {
-        return await refreshModel.deleteOne({ token: refreshToken });
+    removeToken(token) {
+        return RefreshModel.deleteOne({ token });
     }
-
 }
 
 module.exports = new TokenService();

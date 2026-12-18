@@ -1,165 +1,114 @@
+const config = require('../config');
 const otpService = require('../services/otp-service');
-const hashService = require('../services/hash-service');
 const userService = require('../services/user-service');
 const tokenService = require('../services/token-service');
 const UserDto = require('../dtos/user-dto');
+const HttpError = require('../utils/http-error');
 
+function setAuthCookies(res, { accessToken, refreshToken }) {
+    res.cookie('accessToken', accessToken, { ...config.cookie, maxAge: config.accessTokenTtlMs });
+    res.cookie('refreshToken', refreshToken, { ...config.cookie, maxAge: config.refreshTokenTtlMs });
+}
 
+function clearAuthCookies(res) {
+    // Browsers only clear a cookie when the attributes match the ones it was set with.
+    res.clearCookie('accessToken', config.cookie);
+    res.clearCookie('refreshToken', config.cookie);
+}
 
 class AuthController {
     async sendOtp(req, res) {
-        const { phone } = req.body;
-        if (!phone) {
-            res.status(400).json({ message: 'Phone field is required!' });
-        }
+        const { phone, email } = req.body;
+        const identifier = phone || email;
+        const otp = otpService.generateOtp();
+        const expires = Date.now() + config.otpTtlMs;
+        const hash = otpService.createHash(identifier, otp, expires);
 
-        const otp = await otpService.generateOtp();
-        const console_otp = otp+1;
-        const ttl = 1000 * 60 * 2; // 2 min expiry time of OTP
-        const expires = Date.now() + ttl;
-        const data = `${phone}.${otp}.${expires}`;
-        const hash = hashService.hashOtp(data);
+        const channel = await otpService.send({ phone, email }, otp);
 
-        // send OTP
-        try {
-            // await otpService.sendBySms(phone, otp);
-            res.json({
-                hash: `${hash}.${expires}`,
-                phone,
-                console_otp,
-            });
-        } catch (err) {
-            // console.log(err);
-            res.status(500).json({ message: 'OTP sending failed' });
+        // Only the signed hash goes back. The code itself never leaves the server
+        // except through SMS/email. In local development with OTP_DEV_LOG=true (never
+        // in production, see config.otpDevLog) it is also returned so the sign-in
+        // screen can show it.
+        const body = { hash: `${hash}.${expires}`, phone, email, channel };
+        if (config.otpDevLog && channel === 'log') {
+            body.devOtp = String(otp);
         }
+        res.json(body);
     }
-
-
-    
-
 
     async verifyOtp(req, res) {
-        const { otp, hash, phone } = req.body;
-        if (!otp || !hash || !phone) {
-            res.status(400).json({ message: 'All fields are required!' });
+        const { otp, hash, phone, email } = req.body;
+        const identifier = phone || email;
+
+        const result = otpService.verifyOtp(identifier, otp, hash);
+        if (!result.valid) {
+            throw new HttpError(400, result.reason);
         }
 
-        const [hashedOtp, expires] = hash.split('.');
-        if (Date.now() > +expires) {
-            res.status(400).json({ message: 'OTP expired!' });
+        const filter = phone ? { phone } : { email };
+        let user = await userService.findUser(filter);
+        if (!user) {
+            user = await userService.createUser(filter);
         }
 
-        const data = `${phone}.${otp}.${expires}`;
-        const isValid = otpService.verifyOtp(hashedOtp, data);
-        if (!isValid) {
-            res.status(400).json({ message: 'Invalid OTP' });
-        }
+        const tokens = tokenService.generateTokens(user._id);
+        await tokenService.storeRefreshToken(tokens.refreshToken, user._id);
+        setAuthCookies(res, tokens);
 
-        let user;
-        try {
-            user = await userService.findUser({ phone });
-            if (!user) {
-                user = await userService.createUser({ phone });
-            }
-        } catch (err) {
-            // console.log(err);
-            res.status(500).json({ message: 'Db error' });
-        }
-
-        const { accessToken, refreshToken } = tokenService.generateTokens({
-            _id: user._id,
-            activated: false,
-        });
-
-
-        await tokenService.storeRefreshToken(refreshToken, user._id);
-
-        res.cookie('refreshToken', refreshToken, {
-            maxAge: 1000 * 60 * 60 * 24 * 30,
-            httpOnly: true,
-        });
-
-        res.cookie('accessToken', accessToken, {
-            maxAge: 1000 * 60 * 60 * 24 * 30,
-            httpOnly: true,
-        });
-
-        const userDto = new UserDto(user);
-        res.json({ accessToken, 
-            user: userDto ,
-            auth: true
-        });
+        res.json({ user: new UserDto(user), auth: true });
     }
 
-
     async refresh(req, res) {
-        // console.log("inside refresh func");
-        // get refresh token from cookie
-        const { refreshToken: refreshTokenFromCookie } = req.cookies;
-        // check if token is valid
+        // ?soft=1 is the app's check on page load: "not signed in" is a normal
+        // answer there, so it comes back as 200 instead of a 401 error.
+        const soft = req.query.soft === '1';
+        const signedOut = (message) => {
+            if (soft) {
+                clearAuthCookies(res);
+                res.json({ user: null, auth: false });
+                return null;
+            }
+            throw new HttpError(401, message);
+        };
+
+        const { refreshToken: oldToken } = req.cookies;
+        if (!oldToken) return signedOut('Not signed in');
+
         let userData;
         try {
-            userData = await tokenService.verifyRefreshToken(
-                refreshTokenFromCookie
-            );
-        } catch (err) {
-            return res.status(401).json({ message: 'Invalid Token' });
+            userData = tokenService.verifyRefreshToken(oldToken);
+        } catch {
+            return signedOut('Invalid token');
         }
-        // Check if token is in db
-        try {
-            const token = await tokenService.findRefreshToken(
-                userData._id,
-                refreshTokenFromCookie
-            );
-            if (!token) {
-                return res.status(401).json({ message: 'Invalid token' });
-            }
-        } catch (err) {
-            return res.status(500).json({ message: 'Internal error' });
-        }
-        // check if valid user
-        const user = await userService.findUser({ _id: userData._id });
-        if (!user) {
-            return res.status(404).json({ message: 'No user' });
-        }
-        // Generate new tokens
-        const { refreshToken, accessToken } = tokenService.generateTokens({
-            _id: userData._id,
-        });
 
-        // Update refresh token
-        try {
-            await tokenService.updateRefreshToken(userData._id, refreshToken);
-        } catch (err) {
-            return res.status(500).json({ message: 'Internal error' });
-        }
-        // put in cookie
-        res.cookie('refreshToken', refreshToken, {
-            maxAge: 1000 * 60 * 60 * 24 * 30,
-            httpOnly: true,
-        });
+        const stored = await tokenService.findRefreshToken(userData._id, oldToken);
+        if (!stored) return signedOut('Invalid token');
 
-        res.cookie('accessToken', accessToken, {
-            maxAge: 1000 * 60 * 60 * 24 * 30,
-            httpOnly: true,
-        });
-        // response
-        const userDto = new UserDto(user);
-        res.json({ user: userDto, auth: true });
+        const user = await userService.findById(userData._id);
+        if (!user) return signedOut('User not found');
+
+        const tokens = tokenService.generateTokens(user._id);
+        await tokenService.rotateRefreshToken(oldToken, tokens.refreshToken);
+        setAuthCookies(res, tokens);
+
+        res.json({ user: new UserDto(user), auth: true });
     }
 
     async logout(req, res) {
         const { refreshToken } = req.cookies;
-        // delete refresh token from db
-        await tokenService.removeToken(refreshToken);
-        // delete cookies
-        // console.log('clearning cookeis..');
-        res.clearCookie('refreshToken');
-        res.clearCookie('accessToken');
-        // console.log('cleared cookeis..');
+        if (refreshToken) {
+            await tokenService.removeToken(refreshToken);
+        }
+        clearAuthCookies(res);
         res.json({ user: null, auth: false });
     }
-    
+
+    async me(req, res) {
+        const user = await userService.findById(req.user._id);
+        if (!user) throw new HttpError(404, 'User not found');
+        res.json({ user: new UserDto(user), auth: true });
+    }
 }
 
 module.exports = new AuthController();
